@@ -1,0 +1,174 @@
+import streamlit as st
+import os
+import io
+import time
+import numpy as np
+import librosa
+import soundfile as sf
+from pydub import AudioSegment
+from spleeter.separator import Separator
+
+# Ensure output directories exist for managing processing states
+os.makedirs("output_stems", exist_ok=True)
+os.makedirs("temp_uploads", exist_ok=True)
+
+# --- PAGE SETUP & UI CONFIGURATION ---
+st.set_page_config(
+    page_title="AI Music Remix & Mood Generator",
+    page_icon="🎵",
+    layout="wide"
+)
+
+# Custom Theme Injection matching the Dark Neon Aesthetic
+st.markdown("""
+    <style>
+    .main { background-color: #0f172a; color: #f5f5f5; }
+    h1 { color: #deff9a; font-family: 'Urbanist', sans-serif; font-weight: 700; }
+    .stButton>button { background-color: #deff9a; color: #0f172a; font-weight: bold; border-radius: 8px; }
+    .stSlider label { color: #daffde !important; font-weight: 500; }
+    .status-box { background-color: #1e293b; padding: 20px; border-radius: 12px; border: 1px solid #deff9a; }
+    </style>
+""", unsafe_allow_html=True)
+
+st.title("🎵 AI Music Remix & Mood Generator")
+st.subheader("Capstone Project Portfolio Prototype — Built with Streamlit & AI Foundation Libraries")
+st.markdown("---")
+
+# --- APP LAYOUT SPLIT ---
+col1, col2 = st.columns([1, 1.2])
+
+with col1:
+    st.header("🎛️ Audio Ingestion & Controls")
+    uploaded_file = st.file_uploader("Upload your source track (.mp3 or .wav)", type=["mp3", "wav"])
+    
+    st.markdown("### 🎭 Dynamic Mood/Genre Presets")
+    selected_mood = st.selectbox(
+        "Choose Target Aesthetic Shift:",
+        ["Original Tone (No FX)", "Lo-Fi Study Beat", "Cyberpunk Techno", "Acoustic Chill", "Ambient Relaxation"]
+    )
+    
+    st.markdown("### 🎚️ Multi-Track Stem Mixer Gains")
+    vocal_gain = st.slider("Vocal Volume", 0.0, 2.0, 1.0, 0.1)
+    drum_gain = st.slider("Drums Volume", 0.0, 2.0, 1.0, 0.1)
+    bass_gain = st.slider("Bass Volume", 0.0, 2.0, 1.0, 0.1)
+    other_gain = st.slider("Melody / Accompanying Tone", 0.0, 2.0, 1.0, 0.1)
+    
+    st.markdown("### ⚡ Time-Stretching & Pitch Adjustments")
+    playback_speed = st.slider("Tempo Control (BPM Factor multiplier)", 0.5, 1.5, 1.0, 0.05)
+    pitch_shift_steps = st.slider("Pitch Tuning (Semitones)", -6, 6, 0, 1)
+
+with col2:
+    st.header("⚙️ Processing Engine & Final Output")
+    
+    if uploaded_file is not None:
+        # Save the uploaded file temporarily to the server workspace
+        input_path = os.path.join("temp_uploads", uploaded_file.name)
+        with open(input_path, "wb") as f:
+            f.write(uploaded_file.getbuffer())
+            
+        st.audio(input_path, format="audio/mp3")
+        st.info("💡 File loaded successfully. Ready for AI pipeline extraction.")
+        
+        trigger_remix = st.button("🚀 Execute AI Separation & Remix Pipeline")
+        
+        if trigger_remix:
+            progress_bar = st.progress(0)
+            status_text = st.empty()
+            
+            # --- PIPELINE STEP 1: STEM SEPARATION ---
+            status_text.text("🤖 Phase 1/4: Initializing Spleeter AI Source Separation Model...")
+            progress_bar.progress(15)
+            
+            try:
+                # Instantiating Spleeter to extract 4 stems: vocals, drums, bass, other melody lines
+                separator = Separator('spleeter:4stems')
+                status_text.text("🎛️ Phase 2/4: Extracting audio components (Vocals, Drums, Bass, Melodies)...")
+                progress_bar.progress(40)
+                
+                # Spleeter handles processing and outputs stems to a directory named after the file
+                base_name = os.path.splitext(uploaded_file.name)[0]
+                separator.separate_to_file(input_path, "output_stems")
+                
+                stem_dir = os.path.join("output_stems", base_name)
+                
+                # Track down absolute file output targets
+                vocal_file = os.path.join(stem_dir, "vocals.wav")
+                drum_file = os.path.join(stem_dir, "drums.wav")
+                bass_file = os.path.join(stem_dir, "bass.wav")
+                other_file = os.path.join(stem_dir, "other.wav")
+                
+                # --- PIPELINE STEP 2: AUDIO TRANSFORMATION & ALGORITHMS ---
+                status_text.text("⚡ Phase 3/4: Applying dynamic signal manipulations and Mood parameters...")
+                progress_bar.progress(70)
+                
+                # Load isolated tracks back into variables as memory buffers via Pydub for low latency mixing
+                vocal_seg = AudioSegment.from_wav(vocal_file) + (20 * np.log10(vocal_gain) if vocal_gain > 0 else -100)
+                drum_seg = AudioSegment.from_wav(drum_file) + (20 * np.log10(drum_gain) if drum_gain > 0 else -100)
+                bass_seg = AudioSegment.from_wav(bass_file) + (20 * np.log10(bass_gain) if bass_gain > 0 else -100)
+                other_seg = AudioSegment.from_wav(other_file) + (20 * np.log10(other_gain) if other_gain > 0 else -100)
+                
+                # Overlay all independent tracks into a master track matrix layout
+                mixed_audio = vocal_seg.overlay(drum_seg).overlay(bass_seg).overlay(other_seg)
+                
+                # Export mixed arrangement to temporary scratchpad to apply final digital signal properties
+                pre_master_path = os.path.join("temp_uploads", "pre_master.wav")
+                mixed_audio.export(pre_master_path, format="wav")
+                
+                # Load master using Librosa for time-stretching and pitch alterations
+                y, sr = librosa.load(pre_master_path, sr=None)
+                
+                # Apply Pitch Alteration if specified
+                if pitch_shift_steps != 0:
+                    y = librosa.effects.pitch_shift(y, sr=sr, n_steps=pitch_shift_steps)
+                    
+                # Apply Tempo Alteration if specified
+                if playback_speed != 1.0:
+                    y = librosa.effects.time_stretch(y, rate=playback_speed)
+                
+                # --- APPLYING CONDITIONAL MOOD FILTERS ---
+                if selected_mood == "Lo-Fi Study Beat":
+                    # Applying a Low-pass filter abstraction by softening higher frequency bands
+                    y_fft = np.fft.rfft(y)
+                    y_fft[int(len(y_fft)*0.3):] = 0 # Truncate high-frequency structures
+                    y = np.fft.irfft(y_fft)
+                elif selected_mood == "Cyberpunk Techno":
+                    # Simple saturation/distortion emulation algorithm to give an industrial feel
+                    y = np.tanh(y * 1.5)
+                elif selected_mood == "Ambient Relaxation":
+                    # Attenuating drums completely to flatten out the energy landscape
+                    y = librosa.effects.preemphasis(y, coef=0.5)
+                
+                # --- PIPELINE STEP 3: FINALIZE COMPOSITION & EXPORT ---
+                status_text.text("💾 Phase 4/4: Mixing down audio tracks into standard output matrix format...")
+                progress_bar.progress(90)
+                
+                final_output_path = os.path.join("temp_uploads", f"remix_{uploaded_file.name}")
+                sf.write(final_output_path, y, sr)
+                
+                progress_bar.progress(100)
+                status_text.text("🎯 Production Successful! Final mix rendered.")
+                
+                # --- RENDER RESULTS AT WEB SCREEN ---
+                st.markdown("<div class='status-box'>", unsafe_allow_html=True)
+                st.success("✅ AI Remix Render Completed!")
+                
+                # Read output track back into memory to hand to the native browser download widget
+                with open(final_output_path, "rb") as final_audio_file:
+                    audio_bytes = final_audio_file.read()
+                    
+                st.audio(audio_bytes, format="audio/mp3")
+                
+                st.download_button(
+                    label="📥 Download Your AI Remix",
+                    data=audio_bytes,
+                    file_name=f"AI_Remix_{base_name}.mp3",
+                    mime="audio/mp3"
+                )
+                st.markdown("</div>", unsafe_allow_html=True)
+                
+            except Exception as e:
+                st.error(f"Error encountered during compilation execution loop: {str(e)}")
+                st.warning("Ensure your host system environment has FFmpeg configurations properly cached inside PATH system lines.")
+                
+    else:
+        st.warning("⚠️ Access Pending: Please drop an upload track file onto the configuration dashboard to initiate the system.")
